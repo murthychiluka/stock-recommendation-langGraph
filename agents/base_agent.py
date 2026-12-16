@@ -29,31 +29,64 @@ class BaseAgent(ABC):
         )
         self.tools = self._initialize_tools()
         logger.info(f"Initialized agent: {self.name}")
-    
+     
     def _initialize_tools(self) -> List[Tool]:
-        """Initialize tools available to the agent.
-        
-        Returns:
-            List of LangChain tools
-        """
         tools = []
-        
-        # Web search tool (Google Serper API - requires SERPER_API_KEY)
+
         try:
-            search = GoogleSerperAPIWrapper(serper_api_key=settings.serper_api_key)
+            if not settings.serper_api_key:
+                raise ValueError("SERPER_API_KEY is missing")
+
+            search = GoogleSerperAPIWrapper(
+                serper_api_key=settings.serper_api_key
+            )
+
+            # Test an actual search request
+            test_result = search.run("MUTHOOTFIN stock")
+
+            if not test_result:
+                raise ValueError("Serper returned empty results")
+
             search_tool = Tool(
                 name="google_search",
-                description="Search Google for current information about stocks, news, and market trends",
+                description="Search Google for current stock information, news and market trends",
                 func=search.run
             )
+
             tools.append(search_tool)
-            logger.info("Initialized Google Serper API search tool")
+            logger.info("Serper API initialized and search test successful")
+
         except Exception as e:
-            logger.warning(f"Could not initialize Google Serper API search tool: {e}")
-            # Fallback to a simple web search tool
-            tools.append(self._create_web_search_tool())
-        
+            logger.exception(f"Serper initialization or test failed: {e}")
+            raise
+
         return tools
+   
+    
+    # def _initialize_tools(self) -> List[Tool]:
+    #     """Initialize tools available to the agent.
+        
+    #     Returns:
+    #         List of LangChain tools
+    #     """
+    #     tools = []
+        
+        # # Web search tool (Google Serper API - requires SERPER_API_KEY)
+        # try:
+        #     search = GoogleSerperAPIWrapper(serper_api_key=settings.serper_api_key)
+        #     search_tool = Tool(
+        #         name="google_search",
+        #         description="Search Google for current information about stocks, news, and market trends",
+        #         func=search.run
+        #     )
+        #     tools.append(search_tool)
+        #     logger.info("Initialized Google Serper API search tool")
+        # except Exception as e:
+        #     logger.warning(f"Could not initialize Google Serper API search tool: {e}")
+        #     # Fallback to a simple web search tool
+        #     tools.append(self._create_web_search_tool())
+        
+        # return tools
     
     def _create_web_search_tool(self) -> Tool:
         """Create a basic web search tool as fallback.
@@ -89,5 +122,6 @@ class BaseAgent(ABC):
         return self.name
     
     def get_description(self) -> str:
-        """Get agent description."""
         return self.description
+
+        """Get agent description."""

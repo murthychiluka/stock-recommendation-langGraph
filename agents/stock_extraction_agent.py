@@ -1,45 +1,90 @@
 """Stock extraction agent for gathering real-time stock data."""
 
+import asyncio
 import json
-from typing import Dict, Any
+import time
+from typing import Any, Dict
+
 from agents.base_agent import BaseAgent
 from utils.logger import logger
 
 
+def _parse_json_response(response_text: str) -> Any:
+    """Parse JSON returned by an LLM, including JSON inside Markdown fences."""
+    text = response_text.strip()
+
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+
+    # Handle responses that include a short sentence before/after the JSON.
+    if not text.startswith(("{", "[")):
+        object_start = text.find("{")
+        array_start = text.find("[")
+        starts = [index for index in (object_start, array_start) if index >= 0]
+        if starts:
+            text = text[min(starts):]
+
+    return json.loads(text)
+
+
 class StockExtractionAgent(BaseAgent):
     """Agent responsible for extracting real-time stock data from web sources."""
-    
+
     def __init__(self):
-        """Initialize stock extraction agent."""
         super().__init__(
             name="Stock Extraction Agent",
-            description="Extracts real-time stock data, prices, and basic information from web sources"
+            description=(
+                "Extracts real-time stock data, prices, and basic information "
+                "from web sources"
+            ),
         )
-    
+
     async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract stock data for the given symbol.
-        
-        Args:
-            input_data: Dictionary containing 'stock_symbol'
-            
-        Returns:
-            Dictionary with extracted stock data
-        """
-        stock_symbol = input_data.get("stock_symbol", "").upper()
-        logger.info(f"Extracting stock data for: {stock_symbol}")
-        
+        """Extract stock data for the given symbol."""
+        total_start = time.perf_counter()
+        stock_symbol = input_data.get("stock_symbol", "").strip().upper()
+
+        if not stock_symbol:
+            return {
+                "status": "error",
+                "error": "stock_symbol is required",
+                "stock_data": {},
+                "raw_search_results": "",
+            }
+
+        logger.info("START: Stock extraction for %s", stock_symbol)
+        search_results = ""
+
         try:
-            # Use LLM with tools to extract stock information
-            search_query = f"{stock_symbol} stock price current market data financial information"
-            
-            # Search for stock information
+            search_query = (
+                f"{stock_symbol} stock price current market data financial information"
+            )
+
+            # Serper's .run() is synchronous. Run it in a worker thread so it
+            # does not block FastAPI's asynchronous event loop.
             if self.tools:
-                search_results = self.tools[0].run(search_query)
-                logger.info(f"Search results obtained for {stock_symbol}")
+                search_start = time.perf_counter()
+                logger.info("START: Serper stock search for %s", stock_symbol)
+                search_results = await asyncio.to_thread(
+                    self.tools[0].run, search_query
+                )
+                logger.info(
+                    "END: Serper stock search for %s (%.2f seconds)",
+                    stock_symbol,
+                    time.perf_counter() - search_start,
+                )
             else:
-                search_results = f"Information about {stock_symbol} stock"
-            
-            # Use LLM to extract structured data from search results
+                logger.warning(
+                    "No search tool configured; stock data may be incomplete for %s",
+                    stock_symbol,
+                )
+                search_results = f"No search tool configured for {stock_symbol}"
+
             prompt = f"""Extract the following information about {stock_symbol} stock from the search results:
 
 Search Results:
@@ -62,30 +107,33 @@ Please extract and return a JSON object with the following structure:
     "industry": industry_name
 }}
 
-If any information is not available, use null for that field. Return only valid JSON."""
+If any information is not available, use null for that field.
+Do not guess missing prices or financial figures. Return only valid JSON."""
 
+            llm_start = time.perf_counter()
+            logger.info("START: Gemini stock extraction for %s", stock_symbol)
             response = await self.llm.ainvoke(prompt)
             response_text = response.content
-            
-            # Parse JSON from response
+            logger.info(
+                "END: Gemini stock extraction for %s (%.2f seconds)",
+                stock_symbol,
+                time.perf_counter() - llm_start,
+            )
+
             try:
-                # Extract JSON from markdown code blocks if present
-                if "```json" in response_text:
-                    json_start = response_text.find("```json") + 7
-                    json_end = response_text.find("```", json_start)
-                    response_text = response_text[json_start:json_end].strip()
-                elif "```" in response_text:
-                    json_start = response_text.find("```") + 3
-                    json_end = response_text.find("```", json_start)
-                    response_text = response_text[json_start:json_end].strip()
-                
-                stock_data = json.loads(response_text)
-            except json.JSONDecodeError:
-                # Fallback: create basic structure
-                logger.warning(f"Could not parse JSON from LLM response, using fallback")
+                stock_data = _parse_json_response(str(response_text))
+                if not isinstance(stock_data, dict):
+                    raise ValueError("LLM response was not a JSON object")
+                stock_data.setdefault("symbol", stock_symbol)
+            except (json.JSONDecodeError, ValueError) as parse_error:
+                logger.warning(
+                    "Could not parse stock JSON for %s; using fallback: %s",
+                    stock_symbol,
+                    parse_error,
+                )
                 stock_data = {
                     "symbol": stock_symbol,
-                    "name": f"{stock_symbol} Corporation",
+                    "name": None,
                     "price": None,
                     "change": None,
                     "change_percent": None,
@@ -96,24 +144,34 @@ If any information is not available, use null for that field. Return only valid 
                     "52_week_high": None,
                     "52_week_low": None,
                     "sector": None,
-                    "industry": None
+                    "industry": None,
                 }
-            
-            logger.info(f"Successfully extracted data for {stock_symbol}")
+
+            logger.info(
+                "END: Stock extraction for %s (total %.2f seconds)",
+                stock_symbol,
+                time.perf_counter() - total_start,
+            )
             return {
                 "status": "success",
                 "stock_data": stock_data,
-                "raw_search_results": search_results
+                "raw_search_results": search_results,
             }
-            
-        except Exception as e:
-            logger.error(f"Error extracting stock data for {stock_symbol}: {str(e)}")
+
+        except Exception as exc:
+            logger.exception("Stock extraction failed for %s", stock_symbol)
+            logger.info(
+                "END: Stock extraction for %s (failed after %.2f seconds)",
+                stock_symbol,
+                time.perf_counter() - total_start,
+            )
             return {
                 "status": "error",
-                "error": str(e),
+                "error": str(exc),
                 "stock_data": {
                     "symbol": stock_symbol,
                     "name": None,
-                    "price": None
-                }
+                    "price": None,
+                },
+                "raw_search_results": search_results,
             }

@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     
     # Model Configuration
-    # Options: "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp", "gemini-2.5-flash"
-    model_name: str = os.getenv("MODEL_NAME", "gemini-2.5-flash")
+    # Options: "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp", "gemini-3.5-flash"
+    model_name: str = os.getenv("MODEL_NAME", "gemini-3.5-flash")
     temperature: float = float(os.getenv("TEMPERATURE", "0.7"))
     max_tokens: int = int(os.getenv("MAX_TOKENS", "2048"))
     
